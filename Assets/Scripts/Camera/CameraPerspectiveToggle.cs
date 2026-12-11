@@ -1,0 +1,238 @@
+using UnityEngine;
+
+namespace CraftIt.Cameras
+{
+    /// <summary>
+    /// Toggles the player camera between first-person and an angled, sandbox-style
+    /// top-down view. The transition is written in LateUpdate so it overrides the
+    /// FirstPersonController's own camera writes without modifying that package.
+    ///
+    /// Add this component to the same GameObject as PlayerInput and bind the
+    /// "ToggleCamera" action to OnToggleCamera() (PlayerInput SendMessages).
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class CameraPerspectiveToggle : MonoBehaviour
+    {
+        public enum Perspective
+        {
+            FirstPerson,
+            TopDown
+        }
+
+        [Header("References")]
+        [SerializeField] private Transform _player;
+        [SerializeField] private Camera _camera;
+
+        [Header("Transition")]
+        [SerializeField, Min(0.01f)] private float _transitionDuration = 0.9f;
+        [SerializeField] private AnimationCurve _ease = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+
+        [Header("Top-Down View")]
+        [SerializeField, Min(1f)] private float _topDownDistance = 16f;
+        [SerializeField, Range(20f, 85f)] private float _topDownPitch = 55f;
+        [SerializeField, Min(0f)] private float _topDownLookAtHeight = 1.2f;
+        [SerializeField] private float _topDownFov = 45f;
+        [SerializeField, Min(0.01f)] private float _followSmoothness = 8f;
+
+        private Perspective _current = Perspective.FirstPerson;
+        private Perspective _target;
+        private bool _transitioning;
+        private bool _valid;
+        private float _t;
+
+        private Vector3 _firstPersonLocalPosition;
+        private Quaternion _firstPersonLocalRotation;
+        private float _firstPersonFov;
+
+        private Vector3 _fromPosition;
+        private Quaternion _fromRotation;
+        private float _fromFov;
+
+        // Owned state. Never read the camera back while top-down, otherwise the
+        // FirstPersonController's head-bob/FOV writes make the view jitter.
+        private Vector3 _smoothedPosition;
+        private Quaternion _smoothedRotation;
+        private float _smoothedFov;
+
+        public Perspective CurrentPerspective => _current;
+        public bool IsTransitioning => _transitioning;
+
+        private void Awake()
+        {
+            if (_player == null)
+                _player = transform;
+
+            if (_camera == null)
+                _camera = GetComponentInChildren<Camera>();
+
+            if (_player == null || _camera == null)
+            {
+                Debug.LogError(
+                    $"{nameof(CameraPerspectiveToggle)} needs a Player transform and a Camera on '{gameObject.name}'.",
+                    this);
+                enabled = false;
+                return;
+            }
+
+            _valid = true;
+            CacheFirstPersonPose();
+
+            _smoothedPosition = _camera.transform.position;
+            _smoothedRotation = _camera.transform.rotation;
+            _smoothedFov = _camera.fieldOfView;
+        }
+
+        private void CacheFirstPersonPose()
+        {
+            _firstPersonLocalPosition = _player.InverseTransformPoint(_camera.transform.position);
+            _firstPersonLocalRotation = Quaternion.Inverse(_player.rotation) * _camera.transform.rotation;
+            _firstPersonFov = _camera.fieldOfView;
+        }
+
+        /// <summary>
+        /// PlayerInput SendMessages callback for the ToggleCamera action.
+        /// Repeated presses during a transition are ignored to avoid flicker.
+        /// </summary>
+        public void OnToggleCamera()
+        {
+            if (!_valid || _transitioning)
+                return;
+
+            BeginTransition(_current == Perspective.FirstPerson
+                ? Perspective.TopDown
+                : Perspective.FirstPerson);
+        }
+
+        private void BeginTransition(Perspective target)
+        {
+            _transitioning = true;
+            _target = target;
+            _t = 0f;
+
+            _fromPosition = _smoothedPosition;
+            _fromRotation = _smoothedRotation;
+            _fromFov = _smoothedFov;
+
+            // Mouse becomes usable immediately when leaving first person.
+            if (target == Perspective.TopDown)
+                SetCursor(true);
+        }
+
+        private void Update()
+        {
+            if (!_valid || !_transitioning)
+                return;
+
+            _t += Time.deltaTime / Mathf.Max(0.01f, _transitionDuration);
+        }
+
+        private void LateUpdate()
+        {
+            if (!_valid)
+                return;
+
+            if (_transitioning)
+            {
+                ComputeTargetPose(out Vector3 targetPosition, out Quaternion targetRotation, out float targetFov);
+
+                float eased = EvaluateEase(Mathf.Clamp01(_t));
+                _smoothedPosition = Vector3.Lerp(_fromPosition, targetPosition, eased);
+                _smoothedRotation = Quaternion.Slerp(_fromRotation, targetRotation, eased);
+                _smoothedFov = Mathf.Lerp(_fromFov, targetFov, eased);
+
+                ApplyOwnedState();
+
+                if (_t >= 1f)
+                    FinishTransition();
+
+                return;
+            }
+
+            if (_current == Perspective.TopDown)
+            {
+                ComputeTargetPose(out Vector3 targetPosition, out Quaternion targetRotation, out float targetFov);
+                float alpha = 1f - Mathf.Exp(-_followSmoothness * Time.deltaTime);
+
+                // Smooth from our own state, not from the camera: the
+                // FirstPersonController rewrites the camera every Update.
+                _smoothedPosition = Vector3.Lerp(_smoothedPosition, targetPosition, alpha);
+                _smoothedRotation = Quaternion.Slerp(_smoothedRotation, targetRotation, alpha);
+                _smoothedFov = Mathf.Lerp(_smoothedFov, targetFov, alpha);
+
+                ApplyOwnedState();
+            }
+            else
+            {
+                // First-person: let the controller own the camera, but track its
+                // pose so the next transition starts from exactly what we see.
+                _smoothedPosition = _camera.transform.position;
+                _smoothedRotation = _camera.transform.rotation;
+                _smoothedFov = _camera.fieldOfView;
+
+                _firstPersonLocalPosition = _player.InverseTransformPoint(_smoothedPosition);
+                _firstPersonLocalRotation = Quaternion.Inverse(_player.rotation) * _smoothedRotation;
+                _firstPersonFov = _smoothedFov;
+            }
+        }
+
+        private void ApplyOwnedState()
+        {
+            _camera.transform.SetPositionAndRotation(_smoothedPosition, _smoothedRotation);
+            _camera.fieldOfView = _smoothedFov;
+        }
+
+        private void ComputeTargetPose(out Vector3 position, out Quaternion rotation, out float fov)
+        {
+            if (_target == Perspective.TopDown)
+            {
+                float radians = _topDownPitch * Mathf.Deg2Rad;
+                Vector3 offset = new Vector3(
+                    0f,
+                    Mathf.Sin(radians) * _topDownDistance,
+                    -Mathf.Cos(radians) * _topDownDistance);
+
+                position = _player.position + offset;
+
+                Vector3 focus = _player.position + Vector3.up * _topDownLookAtHeight;
+                rotation = Quaternion.LookRotation((focus - position).normalized, Vector3.up);
+                fov = _topDownFov;
+            }
+            else
+            {
+                position = _player.TransformPoint(_firstPersonLocalPosition);
+                rotation = _player.rotation * _firstPersonLocalRotation;
+                fov = _firstPersonFov;
+            }
+        }
+
+        private float EvaluateEase(float t)
+        {
+            if (_ease == null || _ease.length < 2)
+                return Mathf.SmoothStep(0f, 1f, t);
+
+            return Mathf.Clamp01(_ease.Evaluate(t));
+        }
+
+        private void FinishTransition()
+        {
+            _transitioning = false;
+            _current = _target;
+
+            if (_current == Perspective.FirstPerson)
+                SetCursor(false);
+        }
+
+        private static void SetCursor(bool visible)
+        {
+            Cursor.visible = visible;
+            Cursor.lockState = visible ? CursorLockMode.None : CursorLockMode.Locked;
+        }
+
+        private void OnDisable()
+        {
+            // Do not leave the mouse unlocked if the component is removed while top-down.
+            if (_valid && !_transitioning && _current == Perspective.TopDown)
+                SetCursor(false);
+        }
+    }
+}
