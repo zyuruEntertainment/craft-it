@@ -119,6 +119,75 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
+--- !u!1 &265217543
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 265217546}
+  - component: {fileID: 265217545}
+  - component: {fileID: 265217544}
+  m_Layer: 0
+  m_Name: Grid Placement System
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &265217544
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 265217543}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3295895a5c4317943ad373ec8758b607, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CraftIt.Placement.PlacementController
+  _settings: {fileID: 11400000, guid: 79af5252c9c9603d4a50ea0f4f1605d8, type: 2}
+  _catalog: {fileID: 11400000, guid: 09eb5f30fe02b27e7b60494cc72bbc8f, type: 2}
+  _terrain: {fileID: 396532257}
+  _camera: {fileID: 0}
+  _cameraToggle: {fileID: 1053995510}
+  _playerInput: {fileID: 1053995512}
+  _navMeshSurface: {fileID: 396532259}
+  _loadOnStart: 1
+  _saveOnPlace: 0
+--- !u!114 &265217545
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 265217543}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 71b9d5715225a47da81b1e0aba0ad8c8, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CraftIt.Placement.PlacementGrid
+  _settings: {fileID: 11400000, guid: 79af5252c9c9603d4a50ea0f4f1605d8, type: 2}
+  _terrain: {fileID: 396532257}
+  _showInPlay: 1
+--- !u!4 &265217546
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 265217543}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &396532255
 GameObject:
   m_ObjectHideFlags: 0
@@ -342,6 +411,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::CraftIt.Cameras.CameraPerspectiveToggle
   _player: {fileID: 1053995509}
   _camera: {fileID: 2093756309}
+  _playerInput: {fileID: 0}
   _transitionDuration: 0.9
   _ease:
     serializedVersion: 2
@@ -367,11 +437,23 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  _lookSuppressionTime: 0.15
   _topDownDistance: 16
   _topDownPitch: 55
   _topDownLookAtHeight: 1.2
   _topDownFov: 45
   _followSmoothness: 8
+--- !u!114 &1053995512 stripped
+MonoBehaviour:
+  m_CorrespondingSourceObject: {fileID: 2436741351989564501, guid: 2ac76d2f6e3a47d4db6b048f5effc018, type: 3}
+  m_PrefabInstance: {fileID: 1053995507}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1053995508}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 62899f850307741f2a39c98a8b639597, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Unity.InputSystem::UnityEngine.InputSystem.PlayerInput
 --- !u!1 &2051913544
 GameObject:
   m_ObjectHideFlags: 0
@@ -516,3 +598,4 @@ SceneRoots:
   - {fileID: 2051913546}
   - {fileID: 396532258}
   - {fileID: 1053995507}
+  - {fileID: 265217546}
