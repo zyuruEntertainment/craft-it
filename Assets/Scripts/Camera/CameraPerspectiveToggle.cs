@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace CraftIt.Cameras
 {
@@ -22,10 +23,15 @@ namespace CraftIt.Cameras
         [Header("References")]
         [SerializeField] private Transform _player;
         [SerializeField] private Camera _camera;
+        [SerializeField] private PlayerInput _playerInput;
 
         [Header("Transition")]
         [SerializeField, Min(0.01f)] private float _transitionDuration = 0.9f;
         [SerializeField] private AnimationCurve _ease = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+
+        [Header("Look Suppression")]
+        [Tooltip("Ignore mouse look briefly after re-locking the cursor, so the first warped mouse delta cannot fling the view.")]
+        [SerializeField, Min(0f)] private float _lookSuppressionTime = 0.15f;
 
         [Header("Top-Down View")]
         [SerializeField, Min(1f)] private float _topDownDistance = 16f;
@@ -54,6 +60,10 @@ namespace CraftIt.Cameras
         private Quaternion _smoothedRotation;
         private float _smoothedFov;
 
+        private InputAction _lookAction;
+        private bool _lookWasEnabled;
+        private float _lookSuppressUntil;
+
         public Perspective CurrentPerspective => _current;
         public bool IsTransitioning => _transitioning;
 
@@ -75,6 +85,13 @@ namespace CraftIt.Cameras
             }
 
             _valid = true;
+
+            if (_playerInput == null)
+                _playerInput = GetComponent<PlayerInput>();
+
+            if (_playerInput != null && _playerInput.actions != null)
+                _lookAction = _playerInput.actions.FindAction("Look", false);
+
             CacheFirstPersonPose();
 
             _smoothedPosition = _camera.transform.position;
@@ -120,7 +137,13 @@ namespace CraftIt.Cameras
 
         private void Update()
         {
-            if (!_valid || !_transitioning)
+            if (!_valid)
+                return;
+
+            if (_lookSuppressUntil > 0f && Time.time >= _lookSuppressUntil)
+                RestoreLookAction();
+
+            if (!_transitioning)
                 return;
 
             _t += Time.deltaTime / Mathf.Max(0.01f, _transitionDuration);
@@ -199,8 +222,14 @@ namespace CraftIt.Cameras
             }
             else
             {
+                // Drop strafe roll: FirstPersonController writes local Euler
+                // angles as (pitch, 0, roll), so returning with roll 0 avoids
+                // a small pop when it takes control back.
+                Vector3 localEuler = _firstPersonLocalRotation.eulerAngles;
+                Quaternion localRotation = Quaternion.Euler(localEuler.x, 0f, 0f);
+
                 position = _player.TransformPoint(_firstPersonLocalPosition);
-                rotation = _player.rotation * _firstPersonLocalRotation;
+                rotation = _player.rotation * localRotation;
                 fov = _firstPersonFov;
             }
         }
@@ -219,7 +248,35 @@ namespace CraftIt.Cameras
             _current = _target;
 
             if (_current == Perspective.FirstPerson)
+            {
+                // Disable Look BEFORE re-locking: the first mouse delta after a
+                // cursor warp can be huge, and FirstPersonController would apply
+                // it instantly as yaw/pitch. _lookInput is already zero from the
+                // unlocked top-down frames, so no spike reaches the controller.
+                if (_lookAction != null && _lookAction.enabled)
+                {
+                    _lookWasEnabled = true;
+                    _lookAction.Disable();
+                    _lookSuppressUntil = Time.time + _lookSuppressionTime;
+                }
+
                 SetCursor(false);
+            }
+        }
+
+        private void RestoreLookAction()
+        {
+            if (_lookAction == null)
+            {
+                _lookSuppressUntil = 0f;
+                return;
+            }
+
+            if (_lookWasEnabled)
+                _lookAction.Enable();
+
+            _lookWasEnabled = false;
+            _lookSuppressUntil = 0f;
         }
 
         private static void SetCursor(bool visible)
@@ -230,6 +287,9 @@ namespace CraftIt.Cameras
 
         private void OnDisable()
         {
+            if (_lookSuppressUntil > 0f)
+                RestoreLookAction();
+
             // Do not leave the mouse unlocked if the component is removed while top-down.
             if (_valid && !_transitioning && _current == Perspective.TopDown)
                 SetCursor(false);

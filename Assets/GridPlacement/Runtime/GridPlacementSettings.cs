@@ -1,0 +1,39 @@
+using UnityEngine;
+
+namespace CraftIt.Placement
+{
+    [CreateAssetMenu(menuName = "Craft It/Grid Placement/Settings", fileName = "GridPlacementSettings")]
+    public sealed class GridPlacementSettings : ScriptableObject
+    {
+        [Header("Grid")]
+        [SerializeField, Min(0.5f)] private float _cellSize = 4f;
+        [SerializeField] private Vector3 _origin = Vector3.zero;
+        [SerializeField, Min(1)] private int _width = 32;
+        [SerializeField, Min(1)] private int _depth = 32;
+
+        [Header("Terrain & Validation")]
+        [SerializeField] private LayerMask _terrainLayerMask = ~0;
+        [SerializeField, Range(0f, 89f)] private float _maxSlope = 45f;
+        [SerializeField] private LayerMask _blockerMask = ~0;
+
+        [Header("Visuals")]
+        [SerializeField] private Color _gridColor = new Color(0.2f, 0.9f, 1f, 0.65f);
+        [SerializeField] private Color _validColor = new Color(0.2f, 1f, 0.3f, 0.55f);
+        [SerializeField] private Color _invalidColor = new Color(1f, 0.25f, 0.2f, 0.55f);
+
+        [Header("NavMesh")]
+        [SerializeField, Min(0f)] private float _rebakeDelay = 1f;
+
+        public float CellSize => _cellSize;
+        public Vector3 Origin => _origin;
+        public int Width => _width;
+        public int Depth => _depth;
+        public LayerMask TerrainLayerMask => _terrainLayerMask;
+        public LayerMask BlockerMask => _blockerMask;
+        public float MaxSlope => _maxSlope;
+        public Color GridColor => _gridColor;
+        public Color ValidColor => _validColor;
+        public Color InvalidColor => _invalidColor;
+        public float RebakeDelay => _rebakeDelay;
+    }
+}
