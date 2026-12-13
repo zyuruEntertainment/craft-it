@@ -47,12 +47,14 @@ namespace CraftIt.Placement
 
         private readonly HashSet<Vector2Int> _occupied = new HashSet<Vector2Int>();
         private readonly Collider[] _overlapBuffer = new Collider[32];
+        private readonly List<Bounds> _playerBounds = new List<Bounds>();
         private readonly Dictionary<string, GameObject> _ghostCache = new Dictionary<string, GameObject>();
 
         private bool _buildMode;
         private bool _pendingBuildMode;
         private int _selectedIndex = -1;
         private float _rotationY;
+        private Quaternion _currentBaseRotation = Quaternion.identity;
         private GameObject _ghost;
         private Renderer[] _ghostRenderers = System.Array.Empty<Renderer>();
         private Material _validMaterial;
@@ -74,8 +76,10 @@ namespace CraftIt.Placement
         private int _lastValidatedOccupancyVersion;
         private bool _validationInitialized;
         private bool _lastGhostValid;
+        private float _nextValidationRefresh;
 
         private string _invalidReason = string.Empty;
+        private PlacementBlockReason _blockReason = PlacementBlockReason.None;
         private string _statusMessage = string.Empty;
         private float _statusUntil;
 
@@ -209,6 +213,12 @@ namespace CraftIt.Placement
 
             if (_rotateRightAction != null && _rotateRightAction.WasPressedThisFrame())
                 Rotate(90f);
+
+            if (Time.time >= _nextValidationRefresh)
+            {
+                _nextValidationRefresh = Time.time + 0.25f;
+                _validationInitialized = false;
+            }
 
             ValidateCurrent();
 
@@ -371,7 +381,7 @@ namespace CraftIt.Placement
             _moveWasEnabled = false;
 
             if (_cameraToggle != null)
-                _cameraToggle.SetFollowTarget(null);
+                _cameraToggle.ClearFollowTarget();
         }
 
         public void SelectPrefab(int index)
@@ -387,6 +397,9 @@ namespace CraftIt.Placement
 
             DestroyGhost();
             _selectedIndex = index;
+            _currentBaseRotation = entry.prefab != null
+                ? entry.prefab.transform.localRotation
+                : Quaternion.identity;
 
             if (entry.prefab == null)
                 return;
@@ -419,7 +432,10 @@ namespace CraftIt.Placement
             _validationInitialized = false;
 
             if (_buildMode)
+            {
                 PositionGhostInFrontOfCamera();
+                AutoSearchFreeCell();
+            }
         }
 
         public void Rotate(float deltaDegrees)
@@ -463,9 +479,47 @@ namespace CraftIt.Placement
 
             SyncGhostTransform();
             ValidateCurrent();
+            AutoSearchFreeCell();
+        }
 
-            if (_cameraToggle != null)
-                _cameraToggle.SetFollowTarget(_ghost.transform);
+        private void AutoSearchFreeCell()
+        {
+            if (_currentValid || _settings == null)
+                return;
+
+            // Only auto-relocate for collisions (player/other objects), not for
+            // slope or out-of-grid issues the user may want to inspect.
+            if (_blockReason != PlacementBlockReason.Player &&
+                _blockReason != PlacementBlockReason.Overlap)
+            {
+                return;
+            }
+
+            PlacementValidator.CollectPlayerBounds(_settings.PlayerTag, _playerBounds);
+
+            if (!PlacementValidator.TryFindNearestValidCell(
+                    _settings,
+                    ActiveTerrain,
+                    _currentBaseCell,
+                    _currentFootprint,
+                    _rotationY,
+                    _settings.BlockerMask,
+                    _occupied,
+                    _overlapBuffer,
+                    _playerBounds,
+                    out Vector2Int found,
+                    out _blockReason))
+            {
+                _invalidReason = PlacementValidator.ReasonText(_blockReason);
+                return;
+            }
+
+            if (found == _currentBaseCell)
+                return;
+
+            _currentBaseCell = found;
+            SyncGhostTransform();
+            ValidateCurrent();
         }
 
         private void HandleBuildMove()
@@ -477,7 +531,7 @@ namespace CraftIt.Placement
             if (input.sqrMagnitude < 0.01f || Time.time < _nextBuildMoveTime)
                 return;
 
-            Vector2Int delta = CameraRelativeCellDelta(input);
+            Vector2Int delta = CameraRelativeCellDelta(input, _currentFootprint);
             _nextBuildMoveTime = Time.time + _settings.BuildMoveRepeatInterval;
 
             if (delta == Vector2Int.zero)
@@ -494,7 +548,7 @@ namespace CraftIt.Placement
             ValidateCurrent();
         }
 
-        private Vector2Int CameraRelativeCellDelta(Vector2 input)
+        private Vector2Int CameraRelativeCellDelta(Vector2 input, Vector2Int footprint)
         {
             Vector3 forward = Vector3.ProjectOnPlane(_camera.transform.forward, Vector3.up).normalized;
             Vector3 right = Vector3.ProjectOnPlane(_camera.transform.right, Vector3.up).normalized;
@@ -503,9 +557,11 @@ namespace CraftIt.Placement
                 ? forward * Mathf.Sign(input.y)
                 : right * Mathf.Sign(input.x);
 
+            // Step size follows the footprint: 1x1 moves 1 cell, 2x2 moves 2,
+            // 1x3 moves 3 along Z and 1 along X.
             return Mathf.Abs(direction.x) >= Mathf.Abs(direction.z)
-                ? new Vector2Int(direction.x > 0f ? 1 : -1, 0)
-                : new Vector2Int(0, direction.z > 0f ? 1 : -1);
+                ? new Vector2Int((direction.x > 0f ? 1 : -1) * footprint.x, 0)
+                : new Vector2Int(0, (direction.z > 0f ? 1 : -1) * footprint.y);
         }
 
         private void SyncGhostTransform()
@@ -518,7 +574,29 @@ namespace CraftIt.Placement
             _currentCenter = center;
 
             _ghost.SetActive(true);
-            _ghost.transform.SetPositionAndRotation(center, Quaternion.Euler(0f, _rotationY, 0f));
+            _ghost.transform.SetPositionAndRotation(
+                center, Quaternion.Euler(0f, _rotationY, 0f) * _currentBaseRotation);
+
+            UpdateCameraFocus();
+        }
+
+        private void UpdateCameraFocus()
+        {
+            if (_cameraToggle == null || _ghost == null || !_ghost.activeSelf)
+                return;
+
+            Bounds bounds = new Bounds(_ghost.transform.position, Vector3.zero);
+            for (int i = 0; i < _ghostRenderers.Length; i++)
+            {
+                Renderer renderer = _ghostRenderers[i];
+                if (renderer != null && renderer.enabled)
+                    bounds.Encapsulate(renderer.bounds);
+            }
+
+            if (bounds.size == Vector3.zero)
+                return;
+
+            _cameraToggle.SetPlacementFocus(_ghost.transform, bounds);
         }
 
         private void ValidateCurrent()
@@ -536,6 +614,8 @@ namespace CraftIt.Placement
 
             bool firstValidation = !_validationInitialized;
 
+            PlacementValidator.CollectPlayerBounds(_settings.PlayerTag, _playerBounds);
+
             _currentValid = PlacementValidator.CanPlace(
                 _settings,
                 ActiveTerrain,
@@ -546,7 +626,10 @@ namespace CraftIt.Placement
                 _settings.BlockerMask,
                 _occupied,
                 _overlapBuffer,
-                out _invalidReason);
+                _playerBounds,
+                out _blockReason);
+
+            _invalidReason = PlacementValidator.ReasonText(_blockReason);
 
             _lastValidatedCell = _currentBaseCell;
             _lastValidatedRotation = _rotationY;
@@ -611,7 +694,12 @@ namespace CraftIt.Placement
             Vector3 center = PlacementMath.CellCenterWorld(baseCell, footprint, _settings);
             center.y = PlacementMath.SampleGroundHeight(ActiveTerrain, center, footprint, _settings);
 
-            GameObject instance = Instantiate(entry.prefab, center, Quaternion.Euler(0f, rotationY, 0f));
+            // Preserve the prefab's authored orientation (e.g. X=-90 conversion
+            // from Z-up glTF) and add the user's yaw on top in world space.
+            Quaternion baseRotation = entry.prefab.transform.localRotation;
+            Quaternion finalRotation = Quaternion.Euler(0f, rotationY, 0f) * baseRotation;
+
+            GameObject instance = Instantiate(entry.prefab, center, finalRotation);
             instance.transform.SetParent(transform, true);
 
             PlacedObject placed = instance.GetComponent<PlacedObject>();

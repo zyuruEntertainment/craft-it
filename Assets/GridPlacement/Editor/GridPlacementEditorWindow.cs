@@ -49,6 +49,34 @@ namespace CraftIt.Placement.Editor
             Debug.Log("NPC Grid Placement: default settings and catalog created.");
         }
 
+        [MenuItem("Tools/Grid Placement/Fit Grid To Terrain")]
+        public static void FitGridToTerrain()
+        {
+            CreateDefaultAssets();
+
+            GridPlacementSettings settings = AssetDatabase.LoadAssetAtPath<GridPlacementSettings>(SettingsPath);
+            Terrain terrain = Terrain.activeTerrain;
+
+            if (settings == null || terrain == null || terrain.terrainData == null)
+            {
+                Debug.LogWarning("Grid Placement: no active Terrain found to fit the grid to.");
+                return;
+            }
+
+            SerializedObject serialized = new SerializedObject(settings);
+            serialized.FindProperty("_origin").vector3Value = new Vector3(
+                terrain.transform.position.x, 0f, terrain.transform.position.z);
+            serialized.FindProperty("_width").intValue =
+                Mathf.CeilToInt(terrain.terrainData.size.x / settings.CellSize);
+            serialized.FindProperty("_depth").intValue =
+                Mathf.CeilToInt(terrain.terrainData.size.z / settings.CellSize);
+            serialized.ApplyModifiedProperties();
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssets();
+
+            Debug.Log($"Grid Placement: grid fitted to terrain ({settings.Width} x {settings.Depth} cells).");
+        }
+
         [MenuItem("Tools/Grid Placement/Setup Scene")]
         public static void SetupScene()
         {
@@ -60,6 +88,8 @@ namespace CraftIt.Placement.Editor
 
             PlacementGrid grid = GetOrAdd<PlacementGrid>(root);
             PlacementController controller = GetOrAdd<PlacementController>(root);
+
+            FitGridToTerrain();
 
             GridPlacementSettings settings = AssetDatabase.LoadAssetAtPath<GridPlacementSettings>(SettingsPath);
             PlacementCatalog catalog = AssetDatabase.LoadAssetAtPath<PlacementCatalog>(CatalogPath);
@@ -162,6 +192,9 @@ namespace CraftIt.Placement.Editor
             if (GUILayout.Button("Setup Scene"))
                 SetupScene();
 
+            if (GUILayout.Button("Fit Grid To Terrain"))
+                FitGridToTerrain();
+
             using (new EditorGUI.DisabledScope(controller == null))
             {
                 if (GUILayout.Button(controller != null && controller.BuildMode
@@ -230,9 +263,10 @@ namespace CraftIt.Placement.Editor
             center.y = PlacementMath.SampleGroundHeight(terrain, center, rotated, settings);
 
             HashSet<Vector2Int> occupied = new HashSet<Vector2Int>(controller.OccupiedCells);
+            string editorReason;
             bool valid = PlacementValidator.CanPlace(
                 settings, terrain, center, baseCell, rotated, _rotationY,
-                settings.BlockerMask, occupied, new Collider[32], out _);
+                settings.BlockerMask, occupied, new Collider[32], out editorReason);
 
             PlacementGridEditor.DrawFootprint(settings, terrain, center, rotated,
                 valid ? settings.ValidColor : settings.InvalidColor);
@@ -256,7 +290,9 @@ namespace CraftIt.Placement.Editor
                 return;
 
             Undo.RegisterCreatedObjectUndo(instance, "Grid Place " + entry.displayName);
-            instance.transform.SetPositionAndRotation(center, Quaternion.Euler(0f, _rotationY, 0f));
+            Quaternion baseRotation = entry.prefab.transform.localRotation;
+            Quaternion finalRotation = Quaternion.Euler(0f, _rotationY, 0f) * baseRotation;
+            instance.transform.SetPositionAndRotation(center, finalRotation);
             Undo.SetTransformParent(instance.transform, controller.transform, "Grid Place Parent");
 
             PlacedObject placed = Undo.AddComponent<PlacedObject>(instance);

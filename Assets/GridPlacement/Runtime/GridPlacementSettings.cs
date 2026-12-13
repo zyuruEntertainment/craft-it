@@ -6,15 +6,17 @@ namespace CraftIt.Placement
     public sealed class GridPlacementSettings : ScriptableObject
     {
         [Header("Grid")]
-        [SerializeField, Min(0.5f)] private float _cellSize = 4f;
+        [SerializeField, Min(0.5f)] private float _cellSize = 1f;
         [SerializeField] private Vector3 _origin = Vector3.zero;
-        [SerializeField, Min(1)] private int _width = 32;
-        [SerializeField, Min(1)] private int _depth = 32;
+        [SerializeField, Min(1)] private int _width = 128;
+        [SerializeField, Min(1)] private int _depth = 128;
 
         [Header("Terrain & Validation")]
         [SerializeField] private LayerMask _terrainLayerMask = ~0;
         [SerializeField, Range(0f, 89f)] private float _maxSlope = 45f;
         [SerializeField] private LayerMask _blockerMask = ~0;
+        [Tooltip("Colliders with this tag block placement (player).")]
+        [SerializeField] private string _playerTag = "Player";
 
         [Header("Visuals")]
         [SerializeField] private Color _gridColor = new Color(0.2f, 0.9f, 1f, 0.65f);
@@ -36,6 +38,7 @@ namespace CraftIt.Placement
         public int Depth => _depth;
         public LayerMask TerrainLayerMask => _terrainLayerMask;
         public LayerMask BlockerMask => _blockerMask;
+        public string PlayerTag => _playerTag;
         public float MaxSlope => _maxSlope;
         public Color GridColor => _gridColor;
         public Color ValidColor => _validColor;

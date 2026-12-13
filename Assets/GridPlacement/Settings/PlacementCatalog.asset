@@ -17,3 +17,15 @@ MonoBehaviour:
     displayName: npc walker
     prefab: {fileID: 4423760713541945914, guid: 4109b9e75cd41ef6a95673a5649ff707, type: 3}
     footprintCells: {x: 1, y: 1}
+  - id: build_1
+    displayName: crouch
+    prefab: {fileID: 153052952799274881, guid: 7f690189c1c220c33b80dbefbc6b888a, type: 3}
+    footprintCells: {x: 16, y: 16}
+  - id: build_2
+    displayName: windmill
+    prefab: {fileID: 5454477945370455146, guid: 42fe1c39c91a66bcfa3cfa905e56f239, type: 3}
+    footprintCells: {x: 16, y: 16}
+  - id: build_3
+    displayName: house_1
+    prefab: {fileID: 1050788624635149525, guid: 1670a687537a70fab8d0d195e0a564df, type: 3}
+    footprintCells: {x: 16, y: 16}
