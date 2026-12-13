@@ -40,6 +40,14 @@ namespace CraftIt.Cameras
         [SerializeField] private float _topDownFov = 45f;
         [SerializeField, Min(0.01f)] private float _followSmoothness = 8f;
 
+        [Header("Placement Focus")]
+        [Tooltip("Minimum camera distance for small objects.")]
+        [SerializeField, Min(1f)] private float _minPlacementDistance = 6f;
+        [Tooltip("Distance added per world unit of the object's largest horizontal size.")]
+        [SerializeField, Min(0f)] private float _placementDistanceFactor = 1.5f;
+        [Tooltip("Extra distance per world unit of object height.")]
+        [SerializeField, Min(0f)] private float _placementHeightFactor = 0.5f;
+
         private Perspective _current = Perspective.FirstPerson;
         private Perspective _target;
         private bool _transitioning;
@@ -64,6 +72,9 @@ namespace CraftIt.Cameras
         private bool _lookWasEnabled;
         private float _lookSuppressUntil;
         private Transform _followTarget;
+        private bool _usePlacementFocus;
+        private Vector3 _placementSize;
+        private Vector3 _placementCenterOffset = Vector3.up * 1.2f;
 
         public Perspective CurrentPerspective => _current;
         public bool IsTransitioning => _transitioning;
@@ -75,6 +86,27 @@ namespace CraftIt.Cameras
         public void SetFollowTarget(Transform target)
         {
             _followTarget = target;
+            _usePlacementFocus = false;
+        }
+
+        /// <summary>Follows a placement ghost and sizes the camera from its mesh bounds.</summary>
+        public void SetPlacementFocus(Transform target, Bounds meshBounds)
+        {
+            _followTarget = target;
+            _usePlacementFocus = target != null;
+
+            if (target == null)
+                return;
+
+            _placementSize = meshBounds.size;
+            _placementCenterOffset = meshBounds.center - target.position;
+        }
+
+        /// <summary>Clears the follow override and returns to the player.</summary>
+        public void ClearFollowTarget()
+        {
+            _followTarget = null;
+            _usePlacementFocus = false;
         }
 
         private void Awake()
@@ -218,16 +250,31 @@ namespace CraftIt.Cameras
         {
             if (_target == Perspective.TopDown)
             {
+                Transform follow = _followTarget != null ? _followTarget : _player;
+                Vector3 focus = follow.position + Vector3.up * _topDownLookAtHeight;
+                float distance = _topDownDistance;
+
+                if (_usePlacementFocus && _followTarget != null)
+                {
+                    // Size comes from the mesh bounds. Small objects get a
+                    // minimum distance; large objects have no upper limit.
+                    float horizontal = Mathf.Max(_placementSize.x, _placementSize.z);
+                    distance = Mathf.Max(
+                        _minPlacementDistance,
+                        horizontal * _placementDistanceFactor +
+                        _placementSize.y * _placementHeightFactor);
+
+                    // Center the whole object in view, not just its top surface.
+                    focus = follow.position + _placementCenterOffset;
+                }
+
                 float radians = _topDownPitch * Mathf.Deg2Rad;
                 Vector3 offset = new Vector3(
                     0f,
-                    Mathf.Sin(radians) * _topDownDistance,
-                    -Mathf.Cos(radians) * _topDownDistance);
+                    Mathf.Sin(radians) * distance,
+                    -Mathf.Cos(radians) * distance);
 
-                Transform follow = _followTarget != null ? _followTarget : _player;
-                position = follow.position + offset;
-
-                Vector3 focus = follow.position + Vector3.up * _topDownLookAtHeight;
+                position = focus + offset;
                 rotation = Quaternion.LookRotation((focus - position).normalized, Vector3.up);
                 fov = _topDownFov;
             }
