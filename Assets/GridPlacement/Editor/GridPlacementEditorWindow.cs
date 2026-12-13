@@ -286,8 +286,20 @@ namespace CraftIt.Placement.Editor
 
         private static void RebakeNow()
         {
+            PlacementController controller = Object.FindAnyObjectByType<PlacementController>();
+            if (controller != null)
+            {
+                controller.RebakeNow();
+                return;
+            }
+
             NavMeshSurface surface = Object.FindAnyObjectByType<NavMeshSurface>();
-            if (surface != null)
+            if (surface == null)
+                return;
+
+            if (surface.navMeshData != null)
+                surface.UpdateNavMesh(surface.navMeshData);
+            else
                 surface.BuildNavMesh();
         }
 

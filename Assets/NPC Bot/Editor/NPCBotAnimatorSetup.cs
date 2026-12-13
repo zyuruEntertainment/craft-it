@@ -1,6 +1,7 @@
 #if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -205,11 +206,20 @@ namespace NPCBot.Editor
                 return;
             }
 
+            // Preserve the GUID so scenes/prefabs keep their controller reference.
+            string oldGuid = ReadGuid(ControllerPath + ".meta");
+
             AnimatorController existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
             if (existing != null)
                 AssetDatabase.DeleteAsset(ControllerPath);
 
             AnimatorController controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
+
+            if (!string.IsNullOrEmpty(oldGuid))
+            {
+                WriteGuid(ControllerPath + ".meta", oldGuid);
+                AssetDatabase.ImportAsset(ControllerPath, ImportAssetOptions.ForceUpdate);
+            }
             controller.AddParameter(BotAnimationController.SpeedParameter, AnimatorControllerParameterType.Float);
             controller.AddParameter(BotAnimationController.AttackTrigger, AnimatorControllerParameterType.Trigger);
             controller.AddParameter(BotAnimationController.JumpTrigger, AnimatorControllerParameterType.Trigger);
@@ -327,6 +337,13 @@ namespace NPCBot.Editor
                 clip = instance;
                 AssetDatabase.CreateAsset(clip, path);
             }
+            else
+            {
+                // The source model may have been edited/reimported. Always
+                // refresh curves so bone paths match the current hierarchy.
+                ClearCurves(clip);
+                CopyCurves(source, clip);
+            }
 
             AnimationClipSettings settings = AnimationUtility.GetAnimationClipSettings(clip);
             settings.loopTime = loop;
@@ -337,6 +354,61 @@ namespace NPCBot.Editor
 
             EditorUtility.SetDirty(clip);
             return clip;
+        }
+
+        private static void ClearCurves(AnimationClip clip)
+        {
+            EditorCurveBinding[] curves = AnimationUtility.GetCurveBindings(clip);
+            for (int i = 0; i < curves.Length; i++)
+                AnimationUtility.SetEditorCurve(clip, curves[i], null);
+
+            EditorCurveBinding[] objectCurves = AnimationUtility.GetObjectReferenceCurveBindings(clip);
+            for (int i = 0; i < objectCurves.Length; i++)
+                AnimationUtility.SetObjectReferenceCurve(clip, objectCurves[i], null);
+        }
+
+        private static void CopyCurves(AnimationClip source, AnimationClip target)
+        {
+            EditorCurveBinding[] curves = AnimationUtility.GetCurveBindings(source);
+            for (int i = 0; i < curves.Length; i++)
+                AnimationUtility.SetEditorCurve(target, curves[i], AnimationUtility.GetEditorCurve(source, curves[i]));
+
+            EditorCurveBinding[] objectCurves = AnimationUtility.GetObjectReferenceCurveBindings(source);
+            for (int i = 0; i < objectCurves.Length; i++)
+            {
+                AnimationUtility.SetObjectReferenceCurve(
+                    target, objectCurves[i], AnimationUtility.GetObjectReferenceCurve(source, objectCurves[i]));
+            }
+        }
+
+        private static string ReadGuid(string metaPath)
+        {
+            if (!File.Exists(metaPath))
+                return string.Empty;
+
+            string[] lines = File.ReadAllLines(metaPath);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].StartsWith("guid: ", StringComparison.Ordinal))
+                    return lines[i].Substring(6).Trim();
+            }
+
+            return string.Empty;
+        }
+
+        private static void WriteGuid(string metaPath, string guid)
+        {
+            if (!File.Exists(metaPath))
+                return;
+
+            string[] lines = File.ReadAllLines(metaPath);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].StartsWith("guid: ", StringComparison.Ordinal))
+                    lines[i] = "guid: " + guid;
+            }
+
+            File.WriteAllLines(metaPath, lines);
         }
 
         private static void EnsureFolder(string path)

@@ -47,6 +47,7 @@ namespace CraftIt.Placement
 
         private readonly HashSet<Vector2Int> _occupied = new HashSet<Vector2Int>();
         private readonly Collider[] _overlapBuffer = new Collider[32];
+        private readonly Dictionary<string, GameObject> _ghostCache = new Dictionary<string, GameObject>();
 
         private bool _buildMode;
         private bool _pendingBuildMode;
@@ -63,7 +64,17 @@ namespace CraftIt.Placement
         private bool _currentValid;
 
         private bool _rebakeRequested;
+        private bool _rebakeQueued;
+        private AsyncOperation _navMeshUpdate;
         private float _rebakeAt;
+        private int _occupancyVersion;
+
+        private Vector2Int _lastValidatedCell;
+        private float _lastValidatedRotation;
+        private int _lastValidatedOccupancyVersion;
+        private bool _validationInitialized;
+        private bool _lastGhostValid;
+
         private string _invalidReason = string.Empty;
         private string _statusMessage = string.Empty;
         private float _statusUntil;
@@ -214,7 +225,7 @@ namespace CraftIt.Placement
         private void OnDestroy()
         {
             ExitBuildModeDependencies();
-            DestroyGhost();
+            DestroyAllGhosts();
 
             if (_validMaterial != null)
                 Destroy(_validMaterial);
@@ -256,6 +267,9 @@ namespace CraftIt.Placement
 
                 if (!_currentValid && !string.IsNullOrEmpty(_invalidReason))
                     text += "\nTidak valid: " + _invalidReason;
+
+                if (_navMeshUpdate != null && !_navMeshUpdate.isDone)
+                    text += "\nNavMesh updating...";
             }
 
             if (!string.IsNullOrEmpty(_statusMessage) && Time.time < _statusUntil)
@@ -377,24 +391,32 @@ namespace CraftIt.Placement
             if (entry.prefab == null)
                 return;
 
-            _ghost = Instantiate(entry.prefab);
-            _ghost.name = "Placement Ghost";
+            string key = string.IsNullOrEmpty(entry.id) ? "slot_" + index : entry.id;
 
-            Collider[] colliders = _ghost.GetComponentsInChildren<Collider>();
-            for (int i = 0; i < colliders.Length; i++)
-                colliders[i].enabled = false;
+            if (!_ghostCache.TryGetValue(key, out _ghost) || _ghost == null)
+            {
+                _ghost = Instantiate(entry.prefab);
+                _ghost.name = "Placement Ghost";
 
-            // A ghost must not run gameplay scripts (e.g. BotAI) or navigation.
-            MonoBehaviour[] behaviours = _ghost.GetComponentsInChildren<MonoBehaviour>();
-            for (int i = 0; i < behaviours.Length; i++)
-                behaviours[i].enabled = false;
+                Collider[] colliders = _ghost.GetComponentsInChildren<Collider>();
+                for (int i = 0; i < colliders.Length; i++)
+                    colliders[i].enabled = false;
 
-            NavMeshAgent[] agents = _ghost.GetComponentsInChildren<NavMeshAgent>();
-            for (int i = 0; i < agents.Length; i++)
-                agents[i].enabled = false;
+                // A ghost must not run gameplay scripts (e.g. BotAI) or navigation.
+                MonoBehaviour[] behaviours = _ghost.GetComponentsInChildren<MonoBehaviour>();
+                for (int i = 0; i < behaviours.Length; i++)
+                    behaviours[i].enabled = false;
+
+                NavMeshAgent[] agents = _ghost.GetComponentsInChildren<NavMeshAgent>();
+                for (int i = 0; i < agents.Length; i++)
+                    agents[i].enabled = false;
+
+                _ghostCache[key] = _ghost;
+            }
 
             _ghostRenderers = _ghost.GetComponentsInChildren<Renderer>();
             _ghost.SetActive(false);
+            _validationInitialized = false;
 
             if (_buildMode)
                 PositionGhostInFrontOfCamera();
@@ -504,6 +526,16 @@ namespace CraftIt.Placement
             if (_ghost == null || _settings == null)
                 return;
 
+            if (_validationInitialized &&
+                _lastValidatedCell == _currentBaseCell &&
+                Mathf.Approximately(_lastValidatedRotation, _rotationY) &&
+                _lastValidatedOccupancyVersion == _occupancyVersion)
+            {
+                return;
+            }
+
+            bool firstValidation = !_validationInitialized;
+
             _currentValid = PlacementValidator.CanPlace(
                 _settings,
                 ActiveTerrain,
@@ -516,7 +548,16 @@ namespace CraftIt.Placement
                 _overlapBuffer,
                 out _invalidReason);
 
-            SetGhostColor(_currentValid);
+            _lastValidatedCell = _currentBaseCell;
+            _lastValidatedRotation = _rotationY;
+            _lastValidatedOccupancyVersion = _occupancyVersion;
+            _validationInitialized = true;
+
+            if (firstValidation || _currentValid != _lastGhostValid)
+            {
+                _lastGhostValid = _currentValid;
+                SetGhostColor(_currentValid);
+            }
         }
 
         private void SetGhostColor(bool valid)
@@ -534,12 +575,28 @@ namespace CraftIt.Placement
 
         private void DestroyGhost()
         {
+            // Ghosts are cached per prefab; just hide them here.
             if (_ghost != null)
-                Destroy(_ghost);
+                _ghost.SetActive(false);
 
             _ghost = null;
             _ghostRenderers = System.Array.Empty<Renderer>();
             _currentValid = false;
+            _validationInitialized = false;
+        }
+
+        private void DestroyAllGhosts()
+        {
+            Dictionary<string, GameObject>.Enumerator enumerator = _ghostCache.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                if (enumerator.Current.Value != null)
+                    Destroy(enumerator.Current.Value);
+            }
+
+            _ghostCache.Clear();
+            _ghost = null;
+            _ghostRenderers = System.Array.Empty<Renderer>();
         }
 
         // ---------------------------------------------------------------------
@@ -608,6 +665,8 @@ namespace CraftIt.Placement
             for (int x = 0; x < footprint.x; x++)
                 for (int z = 0; z < footprint.y; z++)
                     _occupied.Add(new Vector2Int(baseCell.x + x, baseCell.y + z));
+
+            _occupancyVersion++;
         }
 
         private void UnmarkCells(Vector2Int baseCell, Vector2Int footprint)
@@ -615,11 +674,14 @@ namespace CraftIt.Placement
             for (int x = 0; x < footprint.x; x++)
                 for (int z = 0; z < footprint.y; z++)
                     _occupied.Remove(new Vector2Int(baseCell.x + x, baseCell.y + z));
+
+            _occupancyVersion++;
         }
 
         public void RebuildRegistry()
         {
             _occupied.Clear();
+            _occupancyVersion++;
             PlacedObject[] placed = GetComponentsInChildren<PlacedObject>();
             for (int i = 0; i < placed.Length; i++)
                 MarkCells(placed[i].BaseCell, placed[i].Footprint);
@@ -643,14 +705,46 @@ namespace CraftIt.Placement
             if (_navMeshSurface == null)
                 _navMeshSurface = FindAnyObjectByType<NavMeshSurface>();
 
-            if (_navMeshSurface != null)
-                _navMeshSurface.BuildNavMesh();
+            if (_navMeshSurface == null)
+            {
+                _rebakeRequested = false;
+                _rebakeQueued = false;
+                return;
+            }
 
+            if (_navMeshUpdate != null && !_navMeshUpdate.isDone)
+            {
+                // An update is already running; run one more when it finishes.
+                _rebakeQueued = true;
+                return;
+            }
+
+            if (_navMeshSurface.navMeshData == null)
+            {
+                // One-time synchronous fallback: there is no data to update yet.
+                _navMeshSurface.BuildNavMesh();
+                _rebakeRequested = false;
+                _rebakeQueued = false;
+                return;
+            }
+
+            // Async update: does not block the main thread.
+            _navMeshUpdate = _navMeshSurface.UpdateNavMesh(_navMeshSurface.navMeshData);
             _rebakeRequested = false;
         }
 
         private void HandleRebake()
         {
+            if (_navMeshUpdate != null && !_navMeshUpdate.isDone)
+                return;
+
+            if (_rebakeQueued)
+            {
+                _rebakeQueued = false;
+                RebakeNow();
+                return;
+            }
+
             if (!_rebakeRequested || Time.time < _rebakeAt)
                 return;
 

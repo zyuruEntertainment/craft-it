@@ -15,5 +15,5 @@ MonoBehaviour:
   _entries:
   - id: npc_1
     displayName: npc walker
-    prefab: {fileID: 2743422147639819404, guid: 2de82aea4ef28e443b33f8cfd9701abc, type: 3}
+    prefab: {fileID: 4423760713541945914, guid: 4109b9e75cd41ef6a95673a5649ff707, type: 3}
     footprintCells: {x: 1, y: 1}
