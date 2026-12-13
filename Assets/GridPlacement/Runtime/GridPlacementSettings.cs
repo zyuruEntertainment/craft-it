@@ -21,6 +21,12 @@ namespace CraftIt.Placement
         [SerializeField] private Color _validColor = new Color(0.2f, 1f, 0.3f, 0.55f);
         [SerializeField] private Color _invalidColor = new Color(1f, 0.25f, 0.2f, 0.55f);
 
+        [Header("Build Mode")]
+        [Tooltip("How many cells in front of the camera a new ghost spawns.")]
+        [SerializeField, Min(1)] private int _buildSpawnDistanceCells = 2;
+        [Tooltip("Repeat interval when a WASD key is held down.")]
+        [SerializeField, Min(0.05f)] private float _buildMoveRepeatInterval = 0.18f;
+
         [Header("NavMesh")]
         [SerializeField, Min(0f)] private float _rebakeDelay = 1f;
 
@@ -34,6 +40,8 @@ namespace CraftIt.Placement
         public Color GridColor => _gridColor;
         public Color ValidColor => _validColor;
         public Color InvalidColor => _invalidColor;
+        public int BuildSpawnDistanceCells => _buildSpawnDistanceCells;
+        public float BuildMoveRepeatInterval => _buildMoveRepeatInterval;
         public float RebakeDelay => _rebakeDelay;
     }
 }

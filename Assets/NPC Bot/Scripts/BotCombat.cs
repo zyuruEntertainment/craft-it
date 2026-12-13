@@ -21,6 +21,7 @@ namespace NPCBot
         [Tooltip("Optional: Hand_R bone. Used as the reported hit point for VFX.")]
         [SerializeField] private Transform _hitOrigin;
 
+        private BotAI _owner;
         private Transform _target;
         private IDamageable _targetDamageable;
         private bool _swingActive;
@@ -35,6 +36,8 @@ namespace NPCBot
 
         private void Awake()
         {
+            _owner = GetComponent<BotAI>();
+
             if (_animation == null)
                 _animation = GetComponent<BotAnimationController>();
 
@@ -52,6 +55,12 @@ namespace NPCBot
 
             _target = target;
             _targetDamageable = target != null ? target.GetComponentInParent<IDamageable>() : null;
+        }
+
+        /// <summary>Aborts the current swing (used when the bot dies).</summary>
+        public void CancelAttack()
+        {
+            EndSwing();
         }
 
         /// <summary>Starts one swing. Safe to call every frame; it self-guards.</summary>
@@ -92,6 +101,9 @@ namespace NPCBot
         public void OnAttackHit()
         {
             if (!_swingActive || _hitApplied)
+                return;
+
+            if (_owner != null && !_owner.IsAlive)
                 return;
 
             // One hit per swing, no matter how many times the event is placed.

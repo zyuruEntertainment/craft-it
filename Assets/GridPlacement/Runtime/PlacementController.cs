@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using CraftIt.Cameras;
 using Unity.AI.Navigation;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.InputSystem;
 
 namespace CraftIt.Placement
@@ -26,16 +27,29 @@ namespace CraftIt.Placement
         [SerializeField] private bool _loadOnStart = true;
         [SerializeField] private bool _saveOnPlace;
 
+        [Header("HUD")]
+        [SerializeField] private bool _showBuildHud = true;
+
         private InputAction _buildAction;
         private InputAction _placeAction;
+        private InputAction _buildConfirmAction;
+        private InputAction _buildMoveAction;
+        private InputAction _moveAction;
         private InputAction _rotateLeftAction;
         private InputAction _rotateRightAction;
         private InputAction _removeAction;
+        private readonly InputAction[] _selectActions = new InputAction[9];
+
+        private FirstPersonController _firstPersonController;
+        private bool _fpcWasEnabled;
+        private bool _moveWasEnabled;
+        private float _nextBuildMoveTime;
 
         private readonly HashSet<Vector2Int> _occupied = new HashSet<Vector2Int>();
         private readonly Collider[] _overlapBuffer = new Collider[32];
 
         private bool _buildMode;
+        private bool _pendingBuildMode;
         private int _selectedIndex = -1;
         private float _rotationY;
         private GameObject _ghost;
@@ -50,8 +64,12 @@ namespace CraftIt.Placement
 
         private bool _rebakeRequested;
         private float _rebakeAt;
+        private string _invalidReason = string.Empty;
+        private string _statusMessage = string.Empty;
+        private float _statusUntil;
 
         public bool BuildMode => _buildMode;
+        public bool PendingBuildMode => _pendingBuildMode;
         public GridPlacementSettings Settings => _settings;
         public PlacementCatalog Catalog => _catalog;
         public Vector2Int CurrentBaseCell => _currentBaseCell;
@@ -59,17 +77,37 @@ namespace CraftIt.Placement
         public Vector3 CurrentCenter => _currentCenter;
         public bool CurrentValid => _currentValid;
         public float RotationY => _rotationY;
+        public int SelectedPrefabIndex => _selectedIndex;
+        public string SelectedPrefabName
+        {
+            get
+            {
+                if (_catalog == null || !_catalog.TryGetIndex(_selectedIndex, out PlacementCatalog.Entry entry))
+                    return "(belum dipilih)";
+
+                return string.IsNullOrEmpty(entry.displayName) ? entry.id : entry.displayName;
+            }
+        }
         public IReadOnlyCollection<Vector2Int> OccupiedCells => _occupied;
 
         private Terrain ActiveTerrain => _terrain != null ? _terrain : Terrain.activeTerrain;
 
         private void Awake()
         {
+            if (_camera == null && _cameraToggle != null)
+                _camera = _cameraToggle.Camera;
+
             if (_camera == null)
                 _camera = Camera.main;
 
+            if (_camera == null)
+                _camera = FindAnyObjectByType<Camera>();
+
             if (_playerInput == null)
                 _playerInput = GetComponent<PlayerInput>();
+
+            if (_playerInput == null)
+                _playerInput = FindAnyObjectByType<PlayerInput>();
 
             if (_playerInput == null || _playerInput.actions == null)
             {
@@ -78,11 +116,26 @@ namespace CraftIt.Placement
                 return;
             }
 
+            if (_settings == null || _catalog == null)
+            {
+                Debug.LogError(
+                    $"{nameof(PlacementController)} on '{gameObject.name}' needs Settings and Catalog. " +
+                    "Run Tools > Grid Placement > Setup Scene.", this);
+                enabled = false;
+                return;
+            }
+
             _buildAction = _playerInput.actions.FindAction("BuildMode", false);
             _placeAction = _playerInput.actions.FindAction("Place", false);
+            _buildConfirmAction = _playerInput.actions.FindAction("BuildConfirm", false);
+            _buildMoveAction = _playerInput.actions.FindAction("BuildMove", false);
+            _moveAction = _playerInput.actions.FindAction("Move", false);
             _rotateLeftAction = _playerInput.actions.FindAction("RotateLeft", false);
             _rotateRightAction = _playerInput.actions.FindAction("RotateRight", false);
             _removeAction = _playerInput.actions.FindAction("Remove", false);
+
+            for (int i = 0; i < _selectActions.Length; i++)
+                _selectActions[i] = _playerInput.actions.FindAction("SelectSlot" + (i + 1), false);
 
             if (_buildAction == null || _placeAction == null)
             {
@@ -108,6 +161,19 @@ namespace CraftIt.Placement
             if (_buildAction.WasPressedThisFrame())
                 ToggleBuildMode();
 
+            if (_pendingBuildMode)
+            {
+                if (_cameraToggle == null ||
+                    (_cameraToggle.CurrentPerspective == CameraPerspectiveToggle.Perspective.TopDown &&
+                     !_cameraToggle.IsTransitioning))
+                {
+                    _pendingBuildMode = false;
+                    SetBuildMode(true, true);
+                }
+
+                return;
+            }
+
             if (!_buildMode)
                 return;
 
@@ -119,15 +185,26 @@ namespace CraftIt.Placement
                 return;
             }
 
+            for (int i = 0; i < _selectActions.Length; i++)
+            {
+                if (_selectActions[i] != null && _selectActions[i].WasPressedThisFrame())
+                    SelectPrefab(i);
+            }
+
+            HandleBuildMove();
+
             if (_rotateLeftAction != null && _rotateLeftAction.WasPressedThisFrame())
                 Rotate(-90f);
 
             if (_rotateRightAction != null && _rotateRightAction.WasPressedThisFrame())
                 Rotate(90f);
 
-            UpdateGhost();
+            ValidateCurrent();
 
-            if (_placeAction.WasPressedThisFrame() && _currentValid)
+            bool confirm = (_placeAction != null && _placeAction.WasPressedThisFrame()) ||
+                           (_buildConfirmAction != null && _buildConfirmAction.WasPressedThisFrame());
+
+            if (confirm && _currentValid)
                 PlaceSelected();
 
             if (_removeAction != null && _removeAction.WasPressedThisFrame())
@@ -136,6 +213,7 @@ namespace CraftIt.Placement
 
         private void OnDestroy()
         {
+            ExitBuildModeDependencies();
             DestroyGhost();
 
             if (_validMaterial != null)
@@ -145,35 +223,152 @@ namespace CraftIt.Placement
                 Destroy(_invalidMaterial);
         }
 
+        private void ShowStatus(string message, float seconds = 2.5f)
+        {
+            _statusMessage = message;
+            _statusUntil = Time.time + seconds;
+        }
+
+        private void OnGUI()
+        {
+            if (!_showBuildHud || (!_buildMode && !_pendingBuildMode))
+                return;
+
+            string text;
+            if (_pendingBuildMode)
+            {
+                text = "BUILD MODE - menunggu kamera ke top-down...";
+            }
+            else
+            {
+                text = "BUILD MODE | Prefab: " + SelectedPrefabName +
+                       "\nRotasi: " + _rotationY.ToString("0") + "° | Sel: " + _currentBaseCell +
+                       "\nWASD pindah objek | Q/E rotasi | Space/Klik kiri pasang | Klik kanan hapus | B keluar";
+
+                if (_selectedIndex < 0)
+                    text += "\n>>> Tekan 1-9 untuk memilih prefab <<<";
+
+                if (_camera == null)
+                    text += "\nERROR: Camera belum ter-assign (jalankan Setup Scene)";
+
+                if (ActiveTerrain == null)
+                    text += "\nERROR: Terrain tidak ditemukan";
+
+                if (!_currentValid && !string.IsNullOrEmpty(_invalidReason))
+                    text += "\nTidak valid: " + _invalidReason;
+            }
+
+            if (!string.IsNullOrEmpty(_statusMessage) && Time.time < _statusUntil)
+                text += "\n" + _statusMessage;
+
+            GUI.Box(new Rect(12f, 12f, 470f, 140f), text);
+        }
+
         // ---------------------------------------------------------------------
         // Build mode
         // ---------------------------------------------------------------------
 
         public void ToggleBuildMode()
         {
-            SetBuildMode(!_buildMode);
-        }
+            if (_buildMode || _pendingBuildMode)
+            {
+                _pendingBuildMode = false;
+                SetBuildMode(false);
+                return;
+            }
 
-        public void SetBuildMode(bool enabled)
-        {
-            if (enabled && _cameraToggle != null &&
+            if (_cameraToggle != null &&
                 _cameraToggle.CurrentPerspective != CameraPerspectiveToggle.Perspective.TopDown)
             {
-                Debug.Log("Grid placement is only available in top-down view.", this);
+                // Auto-switch to top-down, then enable build mode when the
+                // transition finishes (handled in Update).
+                _cameraToggle.OnToggleCamera();
+                _pendingBuildMode = true;
+                ShowStatus("Menunggu transisi ke top-down...");
+                return;
+            }
+
+            if (_cameraToggle != null && _cameraToggle.IsTransitioning)
+            {
+                _pendingBuildMode = true;
+                ShowStatus("Menunggu transisi selesai...");
+                return;
+            }
+
+            SetBuildMode(true);
+        }
+
+        public void SetBuildMode(bool enabled, bool force = false)
+        {
+            if (enabled && !force && _cameraToggle != null &&
+                _cameraToggle.CurrentPerspective != CameraPerspectiveToggle.Perspective.TopDown)
+            {
+                ShowStatus("Tekan B lagi setelah masuk top-down.");
                 return;
             }
 
             _buildMode = enabled;
+
             if (!_buildMode)
+            {
+                _pendingBuildMode = false;
+                ExitBuildModeDependencies();
                 DestroyGhost();
+                return;
+            }
+
+            EnterBuildModeDependencies();
+
+            if (_catalog != null && _selectedIndex < 0)
+                ShowStatus("Pilih prefab dengan tombol 1-9.");
+            else
+                PositionGhostInFrontOfCamera();
+        }
+
+        private void EnterBuildModeDependencies()
+        {
+            if (_firstPersonController == null)
+                _firstPersonController = FindAnyObjectByType<FirstPersonController>();
+
+            if (_firstPersonController != null && _firstPersonController.enabled)
+            {
+                _fpcWasEnabled = true;
+                _firstPersonController.enabled = false;
+            }
+
+            if (_moveAction != null && _moveAction.enabled)
+            {
+                _moveWasEnabled = true;
+                _moveAction.Disable();
+            }
+
+            _nextBuildMoveTime = Time.time;
+        }
+
+        private void ExitBuildModeDependencies()
+        {
+            if (_fpcWasEnabled && _firstPersonController != null)
+                _firstPersonController.enabled = true;
+
+            if (_moveWasEnabled && _moveAction != null)
+                _moveAction.Enable();
+
+            _fpcWasEnabled = false;
+            _moveWasEnabled = false;
+
+            if (_cameraToggle != null)
+                _cameraToggle.SetFollowTarget(null);
         }
 
         public void SelectPrefab(int index)
         {
             if (_catalog == null || !_catalog.TryGetIndex(index, out PlacementCatalog.Entry entry))
+            {
+                ShowStatus("Slot " + (index + 1) + " kosong.");
                 return;
+            }
 
-            if (index == _selectedIndex)
+            if (index == _selectedIndex && _ghost != null)
                 return;
 
             DestroyGhost();
@@ -189,59 +384,138 @@ namespace CraftIt.Placement
             for (int i = 0; i < colliders.Length; i++)
                 colliders[i].enabled = false;
 
+            // A ghost must not run gameplay scripts (e.g. BotAI) or navigation.
+            MonoBehaviour[] behaviours = _ghost.GetComponentsInChildren<MonoBehaviour>();
+            for (int i = 0; i < behaviours.Length; i++)
+                behaviours[i].enabled = false;
+
+            NavMeshAgent[] agents = _ghost.GetComponentsInChildren<NavMeshAgent>();
+            for (int i = 0; i < agents.Length; i++)
+                agents[i].enabled = false;
+
             _ghostRenderers = _ghost.GetComponentsInChildren<Renderer>();
             _ghost.SetActive(false);
+
+            if (_buildMode)
+                PositionGhostInFrontOfCamera();
         }
 
         public void Rotate(float deltaDegrees)
         {
             _rotationY = Mathf.Repeat(_rotationY + deltaDegrees, 360f);
-        }
 
-        private void UpdateGhost()
-        {
-            if (_ghost == null || _settings == null || _camera == null)
+            if (_ghost == null || !_catalog.TryGetIndex(_selectedIndex, out PlacementCatalog.Entry entry))
                 return;
 
-            Vector2 mouse = Mouse.current != null
-                ? Mouse.current.position.ReadValue()
-                : new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+            _currentFootprint = PlacementMath.RotateFootprint(entry.footprintCells, _rotationY);
+            _currentBaseCell = PlacementMath.ClampBaseCell(_currentBaseCell, _currentFootprint, _settings);
+            SyncGhostTransform();
+            ValidateCurrent();
+        }
 
-            Ray ray = _camera.ScreenPointToRay(new Vector3(mouse.x, mouse.y, 0f));
-            if (!Physics.Raycast(ray, out RaycastHit hit, 1000f, _settings.TerrainLayerMask, QueryTriggerInteraction.Ignore))
+        private void PositionGhostInFrontOfCamera()
+        {
+            if (_ghost == null || _settings == null || _camera == null ||
+                !_catalog.TryGetIndex(_selectedIndex, out PlacementCatalog.Entry entry))
             {
-                _ghost.SetActive(false);
-                _currentValid = false;
+                ShowStatus("Ghost belum siap (prefab / camera / settings).");
                 return;
             }
 
-            if (!_catalog.TryGetIndex(_selectedIndex, out PlacementCatalog.Entry entry))
+            _currentFootprint = PlacementMath.RotateFootprint(entry.footprintCells, _rotationY);
+
+            Vector3 forward = Vector3.ProjectOnPlane(_camera.transform.forward, Vector3.up);
+            if (forward.sqrMagnitude < 0.0001f)
+                forward = _camera.transform.up;
+
+            forward.Normalize();
+
+            Transform player = _cameraToggle != null ? _cameraToggle.Player : null;
+            Vector3 origin = player != null ? player.position : _camera.transform.position;
+            float distance = _settings.BuildSpawnDistanceCells * _settings.CellSize;
+            Vector3 spawnPoint = origin + forward * distance;
+
+            Vector2Int hitCell = PlacementMath.WorldToCell(spawnPoint, _settings);
+            _currentBaseCell = PlacementMath.ClampBaseCell(
+                PlacementMath.CenterBaseCell(hitCell, _currentFootprint), _currentFootprint, _settings);
+
+            SyncGhostTransform();
+            ValidateCurrent();
+
+            if (_cameraToggle != null)
+                _cameraToggle.SetFollowTarget(_ghost.transform);
+        }
+
+        private void HandleBuildMove()
+        {
+            if (_buildMoveAction == null || _ghost == null || _settings == null || _camera == null)
                 return;
 
-            Vector2Int rotatedFootprint = PlacementMath.RotateFootprint(entry.footprintCells, _rotationY);
-            Vector2Int hitCell = PlacementMath.WorldToCell(hit.point, _settings);
-            _currentBaseCell = PlacementMath.ClampBaseCell(
-                PlacementMath.CenterBaseCell(hitCell, rotatedFootprint), rotatedFootprint, _settings);
-            _currentFootprint = rotatedFootprint;
+            Vector2 input = _buildMoveAction.ReadValue<Vector2>();
+            if (input.sqrMagnitude < 0.01f || Time.time < _nextBuildMoveTime)
+                return;
 
-            Vector3 center = PlacementMath.CellCenterWorld(_currentBaseCell, rotatedFootprint, _settings);
-            center.y = PlacementMath.SampleGroundHeight(ActiveTerrain, center, rotatedFootprint, _settings);
+            Vector2Int delta = CameraRelativeCellDelta(input);
+            _nextBuildMoveTime = Time.time + _settings.BuildMoveRepeatInterval;
+
+            if (delta == Vector2Int.zero)
+                return;
+
+            Vector2Int next = PlacementMath.ClampBaseCell(
+                _currentBaseCell + delta, _currentFootprint, _settings);
+
+            if (next == _currentBaseCell)
+                return;
+
+            _currentBaseCell = next;
+            SyncGhostTransform();
+            ValidateCurrent();
+        }
+
+        private Vector2Int CameraRelativeCellDelta(Vector2 input)
+        {
+            Vector3 forward = Vector3.ProjectOnPlane(_camera.transform.forward, Vector3.up).normalized;
+            Vector3 right = Vector3.ProjectOnPlane(_camera.transform.right, Vector3.up).normalized;
+
+            Vector3 direction = Mathf.Abs(input.y) >= Mathf.Abs(input.x)
+                ? forward * Mathf.Sign(input.y)
+                : right * Mathf.Sign(input.x);
+
+            return Mathf.Abs(direction.x) >= Mathf.Abs(direction.z)
+                ? new Vector2Int(direction.x > 0f ? 1 : -1, 0)
+                : new Vector2Int(0, direction.z > 0f ? 1 : -1);
+        }
+
+        private void SyncGhostTransform()
+        {
+            if (_ghost == null || _settings == null)
+                return;
+
+            Vector3 center = PlacementMath.CellCenterWorld(_currentBaseCell, _currentFootprint, _settings);
+            center.y = PlacementMath.SampleGroundHeight(ActiveTerrain, center, _currentFootprint, _settings);
             _currentCenter = center;
+
+            _ghost.SetActive(true);
+            _ghost.transform.SetPositionAndRotation(center, Quaternion.Euler(0f, _rotationY, 0f));
+        }
+
+        private void ValidateCurrent()
+        {
+            if (_ghost == null || _settings == null)
+                return;
 
             _currentValid = PlacementValidator.CanPlace(
                 _settings,
                 ActiveTerrain,
-                center,
+                _currentCenter,
                 _currentBaseCell,
-                rotatedFootprint,
+                _currentFootprint,
                 _rotationY,
                 _settings.BlockerMask,
                 _occupied,
                 _overlapBuffer,
-                out _);
+                out _invalidReason);
 
-            _ghost.SetActive(true);
-            _ghost.transform.SetPositionAndRotation(center, Quaternion.Euler(0f, _rotationY, 0f));
             SetGhostColor(_currentValid);
         }
 

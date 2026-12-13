@@ -1,77 +1,52 @@
-using System;
-using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace NPCBot
 {
     /// <summary>
-    /// Owns the patrol route: point order, arrival tolerance, dwell time and
-    /// "home" helpers. BotAI only asks for the next point.
+    /// Random wander helper. There are no patrol points: destinations are
+    /// sampled on the NavMesh around the bot's home area.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class BotPatrol : MonoBehaviour
     {
-        [Header("Patrol Route")]
-        [SerializeField] private Transform[] _patrolPoints = Array.Empty<Transform>();
+        [Header("Wander Area")]
+        [SerializeField, Min(1f)] private float _wanderRadius = 12f;
+        [SerializeField, Min(0f)] private float _minWaitTime = 0.5f;
+        [SerializeField, Min(0f)] private float _maxWaitTime = 2f;
         [SerializeField, Min(0.05f)] private float _arrivalDistance = 0.7f;
-        [SerializeField, Min(0f)] private float _waitTimeAtPoint = 0.5f;
 
-        private int _index;
         private float _waitTimer;
 
         public float ArrivalDistance => _arrivalDistance;
+        public float WanderRadius => _wanderRadius;
         public bool IsWaiting => _waitTimer > 0f;
-        public IReadOnlyList<Transform> Points => _patrolPoints ?? Array.Empty<Transform>();
-        public Vector3 CurrentPoint => GetPoint(_index);
 
-        public bool HasPoints
+        /// <summary>Tries to find a walkable random point around <paramref name="center"/>.</summary>
+        public bool TryGetRandomPoint(Vector3 center, out Vector3 point)
         {
-            get
+            point = center;
+
+            for (int attempt = 0; attempt < 8; attempt++)
             {
-                IReadOnlyList<Transform> points = Points;
-                for (int i = 0; i < points.Count; i++)
+                Vector2 offset = Random.insideUnitCircle * _wanderRadius;
+                Vector3 candidate = center + new Vector3(offset.x, 0f, offset.y);
+
+                if (NavMesh.SamplePosition(candidate, out NavMeshHit hit, _wanderRadius, NavMesh.AllAreas))
                 {
-                    if (points[i] != null)
-                        return true;
-                }
-
-                return false;
-            }
-        }
-
-        /// <summary>Nearest valid point to <paramref name="from"/>; falls back to the bot position.</summary>
-        public Vector3 GetNearestPoint(Vector3 from)
-        {
-            IReadOnlyList<Transform> points = Points;
-            float bestDistance = float.MaxValue;
-            Vector3 result = transform.position;
-
-            for (int i = 0; i < points.Count; i++)
-            {
-                Transform point = points[i];
-                if (point == null)
-                    continue;
-
-                float distance = (point.position - from).sqrMagnitude;
-                if (distance < bestDistance)
-                {
-                    bestDistance = distance;
-                    result = point.position;
+                    point = hit.position;
+                    return true;
                 }
             }
 
-            return result;
+            return false;
         }
 
-        /// <summary>Advances to the next valid point and starts the dwell timer.</summary>
-        public Vector3 AdvancePoint()
+        public void BeginWait()
         {
-            _index++;
-            _waitTimer = Mathf.Max(0f, _waitTimeAtPoint);
-            return GetPoint(_index);
+            _waitTimer = Random.Range(Mathf.Min(_minWaitTime, _maxWaitTime), Mathf.Max(_minWaitTime, _maxWaitTime));
         }
 
-        /// <summary>Returns true while the bot should still wait at the current point.</summary>
         public bool UpdateWait(float deltaTime)
         {
             if (_waitTimer <= 0f)
@@ -83,26 +58,7 @@ namespace NPCBot
 
         public void Reset()
         {
-            _index = 0;
             _waitTimer = 0f;
-        }
-
-        private Vector3 GetPoint(int index)
-        {
-            IReadOnlyList<Transform> points = Points;
-            int count = points.Count;
-            if (count == 0)
-                return transform.position;
-
-            for (int attempt = 0; attempt < count; attempt++)
-            {
-                int i = ((index + attempt) % count + count) % count;
-                Transform point = points[i];
-                if (point != null)
-                    return point.position;
-            }
-
-            return transform.position;
         }
     }
 }

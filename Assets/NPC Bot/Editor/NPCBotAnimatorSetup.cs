@@ -23,6 +23,108 @@ namespace NPCBot.Editor
         private const string AnimatorFolder = RootFolder + "/Animators";
         private const string ControllerPath = AnimatorFolder + "/BotAnimatorController.controller";
 
+        [MenuItem("Tools/NPC Bot/Check Animation Paths On Selected")]
+        public static void CheckAnimationPaths()
+        {
+            AnimationClip clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(
+                AnimationFolder + "/Bot_Dead.anim");
+
+            if (clip == null)
+            {
+                Debug.LogError("NPC Bot: Bot_Dead.anim not found.");
+                return;
+            }
+
+            EditorCurveBinding[] bindings = AnimationUtility.GetCurveBindings(clip);
+            GameObject[] selected = Selection.gameObjects;
+
+            if (selected.Length == 0)
+            {
+                Debug.LogWarning("NPC Bot: select the NPC GameObject(s) first.");
+                return;
+            }
+
+            for (int i = 0; i < selected.Length; i++)
+            {
+                Animator animator = selected[i].GetComponentInChildren<Animator>();
+                if (animator == null)
+                {
+                    Debug.LogWarning($"NPC Bot: no Animator under '{selected[i].name}'.");
+                    continue;
+                }
+
+                int missing = 0;
+                string firstMissing = string.Empty;
+
+                for (int b = 0; b < bindings.Length; b++)
+                {
+                    string path = bindings[b].path;
+                    if (animator.transform.Find(path) == null)
+                    {
+                        missing++;
+                        if (string.IsNullOrEmpty(firstMissing))
+                            firstMissing = path;
+                    }
+                }
+
+                Debug.Log(
+                    $"NPC Bot path check '{selected[i].name}': {bindings.Length - missing}/{bindings.Length} " +
+                    $"curves resolved. Missing example: {firstMissing}");
+            }
+        }
+
+        [MenuItem("Tools/NPC Bot/Fix Avatar On Selected")]
+        public static void FixAvatarOnSelected()
+        {
+            UnityEngine.Object[] assets = AssetDatabase.LoadAllAssetsAtPath(ModelPath);
+            Avatar avatar = null;
+
+            if (assets != null)
+            {
+                for (int i = 0; i < assets.Length; i++)
+                {
+                    if (assets[i] is Avatar found)
+                    {
+                        avatar = found;
+                        break;
+                    }
+                }
+            }
+
+            if (avatar == null)
+            {
+                Debug.LogError($"NPC Bot: no Avatar found inside '{ModelPath}'.");
+                return;
+            }
+
+            GameObject[] selected = Selection.gameObjects;
+            if (selected.Length == 0)
+            {
+                Debug.LogWarning("NPC Bot: select the NPC GameObject(s) first.");
+                return;
+            }
+
+            int fixedCount = 0;
+            for (int i = 0; i < selected.Length; i++)
+            {
+                Animator animator = selected[i].GetComponentInChildren<Animator>();
+                if (animator == null)
+                    continue;
+
+                SerializedObject serialized = new SerializedObject(animator);
+                SerializedProperty property = serialized.FindProperty("m_Avatar");
+                if (property == null)
+                    continue;
+
+                property.objectReferenceValue = avatar;
+                serialized.ApplyModifiedProperties();
+                EditorUtility.SetDirty(animator);
+                fixedCount++;
+            }
+
+            Debug.Log($"NPC Bot: assigned Avatar '{avatar.name}' to {fixedCount} Animator(s).");
+        }
+
         [MenuItem("Tools/NPC Bot/Generate Animator Controller")]
         public static void Generate()
         {
@@ -30,7 +132,7 @@ namespace NPCBot.Editor
             if (sourceClips == null)
                 return;
 
-            string[] required = { "Idle", "Walk", "Run", "Jump", "Attack" };
+            string[] required = { "Idle", "Walk", "Run", "Jump", "Attack", "Died" };
             List<string> missing = new List<string>();
             for (int i = 0; i < required.Length; i++)
             {
@@ -57,6 +159,7 @@ namespace NPCBot.Editor
 
             float jumpLength = sourceClips["Jump"].length;
             float attackLength = sourceClips["Attack"].length;
+            float deathLength = sourceClips["Died"].length;
 
             AnimationClip jump = CopyClip(sourceClips["Jump"], "Bot_Jump", false, new[]
             {
@@ -86,7 +189,17 @@ namespace NPCBot.Editor
                 }
             });
 
-            if (idle == null || walk == null || run == null || jump == null || attack == null)
+            AnimationClip death = CopyClip(sourceClips["Died"], "Bot_Dead", false, new[]
+            {
+                new AnimationEvent
+                {
+                    time = Mathf.Max(0f, deathLength - 0.03f),
+                    functionName = nameof(BotAI.OnDeathEnd),
+                    messageOptions = SendMessageOptions.DontRequireReceiver
+                }
+            });
+
+            if (idle == null || walk == null || run == null || jump == null || attack == null || death == null)
             {
                 Debug.LogError("NPC Bot: failed to create the working animation clips.");
                 return;
@@ -100,6 +213,7 @@ namespace NPCBot.Editor
             controller.AddParameter(BotAnimationController.SpeedParameter, AnimatorControllerParameterType.Float);
             controller.AddParameter(BotAnimationController.AttackTrigger, AnimatorControllerParameterType.Trigger);
             controller.AddParameter(BotAnimationController.JumpTrigger, AnimatorControllerParameterType.Trigger);
+            controller.AddParameter(BotAnimationController.DeathTrigger, AnimatorControllerParameterType.Trigger);
 
             AnimatorStateMachine machine = controller.layers[0].stateMachine;
 
@@ -129,10 +243,21 @@ namespace NPCBot.Editor
             AnimatorState jumpState = machine.AddState("Jump", new Vector3(600f, 220f, 0f));
             jumpState.motion = jump;
 
+            // Death is terminal: no transition out of this state.
+            AnimatorState deathState = machine.AddState("Death", new Vector3(600f, 360f, 0f));
+            deathState.motion = death;
+
             machine.defaultState = locomotion;
 
-            // Jump is listed first so it wins if both triggers arrive in one frame.
-            // BotAI/BotCombat also make sure they are never raised together.
+            // Death is first so it wins over attack/jump in the same frame.
+            AnimatorStateTransition toDeath = machine.AddAnyStateTransition(deathState);
+            toDeath.hasExitTime = false;
+            toDeath.duration = 0.1f;
+            toDeath.canTransitionToSelf = false;
+            toDeath.AddCondition(AnimatorConditionMode.If, 0f, BotAnimationController.DeathTrigger);
+
+            // Jump is listed next so it wins if both remaining triggers arrive
+            // in one frame. BotAI/BotCombat also avoid that overlap.
             AnimatorStateTransition toJump = machine.AddAnyStateTransition(jumpState);
             toJump.hasExitTime = false;
             toJump.duration = 0.05f;
@@ -158,11 +283,12 @@ namespace NPCBot.Editor
             fromJump.canTransitionToSelf = false;
 
             EditorUtility.SetDirty(blend);
+            EditorUtility.SetDirty(death);
             EditorUtility.SetDirty(controller);
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
 
-            Debug.Log($"NPC Bot: generated '{ControllerPath}' with Idle/Walk/Run/Jump/Punch and animation events.", controller);
+            Debug.Log($"NPC Bot: generated '{ControllerPath}' with Idle/Walk/Run/Jump/Punch/Dead and animation events.", controller);
         }
 
         private static Dictionary<string, AnimationClip> LoadSourceClips()

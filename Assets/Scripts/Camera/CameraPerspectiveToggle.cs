@@ -63,9 +63,19 @@ namespace CraftIt.Cameras
         private InputAction _lookAction;
         private bool _lookWasEnabled;
         private float _lookSuppressUntil;
+        private Transform _followTarget;
 
         public Perspective CurrentPerspective => _current;
         public bool IsTransitioning => _transitioning;
+        public Camera Camera => _camera;
+        public Transform Player => _player;
+        public Transform FollowTarget => _followTarget;
+
+        /// <summary>Overrides what the top-down camera follows (e.g. a placement ghost).</summary>
+        public void SetFollowTarget(Transform target)
+        {
+            _followTarget = target;
+        }
 
         private void Awake()
         {
@@ -214,9 +224,10 @@ namespace CraftIt.Cameras
                     Mathf.Sin(radians) * _topDownDistance,
                     -Mathf.Cos(radians) * _topDownDistance);
 
-                position = _player.position + offset;
+                Transform follow = _followTarget != null ? _followTarget : _player;
+                position = follow.position + offset;
 
-                Vector3 focus = _player.position + Vector3.up * _topDownLookAtHeight;
+                Vector3 focus = follow.position + Vector3.up * _topDownLookAtHeight;
                 rotation = Quaternion.LookRotation((focus - position).normalized, Vector3.up);
                 fov = _topDownFov;
             }

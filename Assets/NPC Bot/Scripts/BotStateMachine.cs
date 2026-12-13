@@ -4,9 +4,11 @@ namespace NPCBot
     public enum BotState
     {
         Idle,
-        Patrol,
-        Chase,
-        Attack,
+        Wander,
+        ChaseNpc,
+        AttackNpc,
+        Retaliate,
+        FleeNpc,
         Return
     }
 

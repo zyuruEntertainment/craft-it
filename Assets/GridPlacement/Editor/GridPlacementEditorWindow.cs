@@ -67,7 +67,7 @@ namespace CraftIt.Placement.Editor
             Assign(controller, "_settings", settings);
             Assign(controller, "_catalog", catalog);
             Assign(controller, "_terrain", Terrain.activeTerrain);
-            Assign(controller, "_camera", Camera.main);
+            Assign(controller, "_camera", Object.FindAnyObjectByType<Camera>());
             Assign(controller, "_playerInput", Object.FindAnyObjectByType<PlayerInput>());
             Assign(controller, "_cameraToggle", Object.FindAnyObjectByType<CameraPerspectiveToggle>());
             Assign(controller, "_navMeshSurface", Object.FindAnyObjectByType<NavMeshSurface>());
@@ -123,6 +123,15 @@ namespace CraftIt.Placement.Editor
             _catalog = (PlacementCatalog)EditorGUILayout.ObjectField(
                 "Catalog", _catalog, typeof(PlacementCatalog), false);
 
+            PlacementController controller = Object.FindAnyObjectByType<PlacementController>();
+
+            if (controller != null && EditorApplication.isPlaying &&
+                controller.SelectedPrefabIndex != _selectedIndex &&
+                controller.SelectedPrefabIndex >= 0)
+            {
+                _selectedIndex = controller.SelectedPrefabIndex;
+            }
+
             if (_catalog == null)
             {
                 EditorGUILayout.HelpBox("Buat/assign PlacementCatalog dulu.", MessageType.Info);
@@ -136,7 +145,13 @@ namespace CraftIt.Placement.Editor
                     names[i] = string.IsNullOrEmpty(entry.displayName) ? entry.id : entry.displayName;
                 }
 
-                _selectedIndex = EditorGUILayout.Popup("Prefab", _selectedIndex, names);
+                int newIndex = EditorGUILayout.Popup("Prefab", _selectedIndex, names);
+                if (newIndex != _selectedIndex)
+                {
+                    _selectedIndex = newIndex;
+                    if (controller != null && EditorApplication.isPlaying)
+                        controller.SelectPrefab(_selectedIndex);
+                }
             }
 
             _rotationY = EditorGUILayout.FloatField("Rotation Y", _rotationY);
@@ -147,10 +162,15 @@ namespace CraftIt.Placement.Editor
             if (GUILayout.Button("Setup Scene"))
                 SetupScene();
 
-            PlacementController controller = Object.FindAnyObjectByType<PlacementController>();
-
             using (new EditorGUI.DisabledScope(controller == null))
             {
+                if (GUILayout.Button(controller != null && controller.BuildMode
+                        ? "Deactivate Build Mode (B)"
+                        : "Activate Build Mode (B)"))
+                {
+                    controller.ToggleBuildMode();
+                }
+
                 if (GUILayout.Button("Save Placement"))
                 {
                     controller.Save();
@@ -171,8 +191,8 @@ namespace CraftIt.Placement.Editor
             }
 
             EditorGUILayout.HelpBox(
-                "Klik prefab di daftar, lalu klik di Scene view saat mode top-down/play untuk menaruh objek. " +
-                "Di Editor, klik di Scene view langsung memakai snap dan Undo.",
+                "Play: B masuk build mode (otomatis ke top-down), 1-9 pilih prefab, WASD pindah objek, Q/E rotasi, Space/klik kiri pasang. " +
+                "Editor: pilih prefab di daftar lalu klik di Scene view; snap dan Undo tetap aktif.",
                 MessageType.None);
         }
 
